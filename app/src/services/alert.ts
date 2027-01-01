@@ -1,7 +1,7 @@
 import { Platform, Vibration } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { appStorage, StoredSentMessage } from './storage';
-import { api, TrustedContact } from './api';
+import { TrustedContact } from './api';
 
 let vibrationInterval: any = null;
 
@@ -69,7 +69,7 @@ export interface DispatchSOSPayload {
 
 /**
  * Dispatches emergency SOS messages to all trusted contacts via SMS and Email,
- * logs them to local device storage, and calls the backend API.
+ * and logs them on this device. Real delivery is done by the backend SOS flow.
  */
 export async function dispatchSOSAlertsToContacts(payload: DispatchSOSPayload): Promise<{
   smsCount: number;
@@ -125,7 +125,7 @@ export async function dispatchSOSAlertsToContacts(payload: DispatchSOSPayload): 
         channel: 'SMS',
         title: `EMERGENCY ALERT to ${contact.name}`,
         content: smsBody,
-        status: 'SENT',
+        status: 'MOCKED',
         created_at: now,
       };
       await appStorage.saveSentMessage(smsLog);
@@ -141,24 +141,11 @@ export async function dispatchSOSAlertsToContacts(payload: DispatchSOSPayload): 
         channel: 'EMAIL',
         title: emailSubject,
         content: emailBody,
-        status: 'SENT',
+        status: 'MOCKED',
         created_at: now,
       };
       await appStorage.saveSentMessage(emailLog);
     }
-  }
-
-  // Also call backend SOS endpoint for server-side dispatch/logging
-  try {
-    await api.triggerSOS({
-      user_id: 'saferoute-active-user',
-      trigger_type: triggerType,
-      lat: location.lat,
-      lng: location.lng,
-      battery_level: batteryLevel,
-    });
-  } catch (err) {
-    console.warn('Backend SOS trigger fallback:', err);
   }
 
   return {

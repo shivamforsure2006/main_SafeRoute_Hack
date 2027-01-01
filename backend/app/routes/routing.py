@@ -30,7 +30,7 @@ DELHI_CURATED_PLACES = [
 ]
 
 @router.get("/geocode/search")
-async def geocode_search(q: str = Query(..., min_length=2)):
+async def geocode_search(q: str = Query(..., min_length=2, max_length=200)):
     """Delhi NCR biased autocomplete geocoding endpoint."""
     q_lower = q.lower().strip()
     

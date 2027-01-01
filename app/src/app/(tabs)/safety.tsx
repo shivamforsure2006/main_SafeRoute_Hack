@@ -66,8 +66,14 @@ export default function SafetyScreen() {
     }
   };
 
+  const requireSignIn = () => {
+    if (useUserStore.getState().isAuthenticated) return true;
+    showAppAlert('Sign in required', 'Sign in to add, confirm or flag community reports.', 'info');
+    return false;
+  };
+
   const handleConfirmReport = async (id: string) => {
-    const userId = useUserStore.getState().id || 'anonymous';
+    if (!requireSignIn()) return;
     setReports((prev) => {
       const next = prev.map((r) =>
         r.id === id ? { ...r, confirmations_count: r.confirmations_count + 1 } : r
@@ -75,7 +81,7 @@ export default function SafetyScreen() {
       appStorage.saveCachedReports(next);
       return next;
     });
-    const res = await api.confirmReport(id, userId);
+    const res = await api.confirmReport(id);
     if (res && typeof res.confirmations_count === 'number') {
       setReports((prev) =>
         prev.map((r) =>
@@ -86,6 +92,7 @@ export default function SafetyScreen() {
   };
 
   const handleFlagReport = async (id: string) => {
+    if (!requireSignIn()) return;
     const res = await api.flagReport(id);
     setReports((prev) => {
       const next = prev
@@ -108,6 +115,7 @@ export default function SafetyScreen() {
   };
 
   const handleSubmitNewReport = async () => {
+    if (!requireSignIn()) return;
     if (!locationLabel.trim()) {
       showAppAlert('Required', 'Please enter the location or route where you saw this hazard.', 'danger');
       return;

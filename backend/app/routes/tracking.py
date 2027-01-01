@@ -1,4 +1,5 @@
 import json
+import re
 import secrets
 from datetime import datetime, timedelta
 from typing import Dict, Any, List, Optional
@@ -13,6 +14,7 @@ from backend.app.models.user import User, Contact
 from backend.app.models.sos import SOSEvent
 from backend.app.schemas.trip import TripStartRequest, TripStatusUpdateRequest, TripResponse, PublicTrackingState, BreadcrumbCreate
 from backend.app.services.notify import notification_service
+from backend.app.security import current_user, rate_limit
 
 router = APIRouter(tags=["Trips & Tracking"])
 
@@ -47,18 +49,21 @@ class TrackingConnectionManager:
 ws_manager = TrackingConnectionManager()
 
 @router.post("/api/trips/start", response_model=TripResponse)
-async def start_trip(payload: TripStartRequest, db: AsyncSession = Depends(get_db)):
+async def start_trip(
+    payload: TripStartRequest, me: User = Depends(current_user), db: AsyncSession = Depends(get_db)
+):
     """Start live trip, create tracking token, notify contacts with live link."""
+    rate_limit(f"trip:{me.id}", 10, 600)
     token = secrets.token_urlsafe(24)
     expires_at = datetime.utcnow() + timedelta(hours=settings.TRACKING_TOKEN_EXPIRE_HOURS + 2)
 
     trip = Trip(
-        user_id=payload.user_id,
+        user_id=me.id,
         status="ACTIVE",
-        origin_name=payload.origin_name,
+        origin_name=payload.origin_name[:200],
         origin_lat=payload.origin.lat,
         origin_lng=payload.origin.lng,
-        destination_name=payload.destination_name,
+        destination_name=payload.destination_name[:200],
         destination_lat=payload.destination.lat,
         destination_lng=payload.destination.lng,
         travel_mode=payload.travel_mode,
@@ -90,7 +95,7 @@ async def start_trip(payload: TripStartRequest, db: AsyncSession = Depends(get_d
     tracking_url = f"{settings.PUBLIC_BASE_URL}/track/{token}"
 
     # Auto-notify contacts if enabled
-    user_res = await db.execute(select(User).where(User.id == payload.user_id))
+    user_res = await db.execute(select(User).where(User.id == me.id))
     user = user_res.scalar_one_or_none()
     user_name = user.name if user else "Your friend"
 
@@ -112,9 +117,9 @@ async def start_trip(payload: TripStartRequest, db: AsyncSession = Depends(get_d
     return resp_data
 
 @router.post("/api/trips/{trip_id}/update")
-async def update_trip_breadcrumb(trip_id: str, payload: BreadcrumbCreate, db: AsyncSession = Depends(get_db)):
+async def update_trip_breadcrumb(trip_id: str, payload: BreadcrumbCreate, me: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     """Append live GPS location, speed, battery and broadcast to WebSocket."""
-    res = await db.execute(select(Trip).where(Trip.id == trip_id))
+    res = await db.execute(select(Trip).where(Trip.id == trip_id, Trip.user_id == me.id))
     trip = res.scalar_one_or_none()
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")
@@ -157,9 +162,9 @@ async def update_trip_breadcrumb(trip_id: str, payload: BreadcrumbCreate, db: As
     return {"success": True, "trip_status": trip.status}
 
 @router.post("/api/trips/{trip_id}/end")
-async def end_trip(trip_id: str, db: AsyncSession = Depends(get_db)):
+async def end_trip(trip_id: str, me: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     """End trip and send 'Arrived safely' notification to contacts."""
-    res = await db.execute(select(Trip).where(Trip.id == trip_id))
+    res = await db.execute(select(Trip).where(Trip.id == trip_id, Trip.user_id == me.id))
     trip = res.scalar_one_or_none()
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")
@@ -192,11 +197,9 @@ async def end_trip(trip_id: str, db: AsyncSession = Depends(get_db)):
     return {"success": True, "message": "Trip marked as completed and contacts notified"}
 
 @router.get("/api/trips")
-async def list_trips(user_id: Optional[str] = None, db: AsyncSession = Depends(get_db)):
-    """List recorded trips (optionally filtered by user_id)."""
-    stmt = select(Trip).order_by(Trip.created_at.desc())
-    if user_id:
-        stmt = stmt.where(Trip.user_id == user_id)
+async def list_trips(me: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """List the signed-in user's trips."""
+    stmt = select(Trip).where(Trip.user_id == me.id).order_by(Trip.created_at.desc())
     res = await db.execute(stmt)
     trips = res.scalars().all()
     return [
@@ -219,9 +222,9 @@ async def list_trips(user_id: Optional[str] = None, db: AsyncSession = Depends(g
     ]
 
 @router.delete("/api/trips/{trip_id}")
-async def delete_trip(trip_id: str, db: AsyncSession = Depends(get_db)):
+async def delete_trip(trip_id: str, me: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     """Permanently delete an individual trip record and its breadcrumbs."""
-    res = await db.execute(select(Trip).where(Trip.id == trip_id))
+    res = await db.execute(select(Trip).where(Trip.id == trip_id, Trip.user_id == me.id))
     trip = res.scalar_one_or_none()
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")
@@ -229,13 +232,36 @@ async def delete_trip(trip_id: str, db: AsyncSession = Depends(get_db)):
     await db.commit()
     return {"success": True, "message": "Trip deleted"}
 
+def _trip_is_shareable(trip: Trip) -> bool:
+    return not trip.is_token_revoked and trip.token_expires_at > datetime.utcnow()
+
+
+async def _active_sos(db: AsyncSession, token: str) -> Optional[SOSEvent]:
+    found = await db.execute(
+        select(SOSEvent).where(SOSEvent.tracking_token == token, SOSEvent.status == "ACTIVE")
+        .order_by(SOSEvent.created_at.desc()).limit(1)
+    )
+    return found.scalar_one_or_none()
+
+
 @router.get("/api/track/{token}/state", response_model=PublicTrackingState)
 async def get_public_tracking_state(token: str, db: AsyncSession = Depends(get_db)):
     """Polling API fallback for public tracking page."""
     trip_res = await db.execute(select(Trip).where(Trip.tracking_token == token))
     trip = trip_res.scalar_one_or_none()
-    if not trip:
-        raise HTTPException(status_code=404, detail="Tracking token not found or expired")
+    if not trip or not _trip_is_shareable(trip):
+        sos = await _active_sos(db, token)
+        if not sos:
+            raise HTTPException(status_code=404, detail="Tracking token not found or expired")
+        if not trip:
+            owner = await db.get(User, sos.user_id)
+            return {
+                "trip_id": "", "user_name": owner.name if owner else "SafeRoute User",
+                "status": "SOS_ACTIVE", "current_lat": sos.lat, "current_lng": sos.lng,
+                "current_speed": 0.0, "battery_level": sos.battery_level, "last_updated": sos.created_at,
+                "planned_route": [], "breadcrumbs_30m": [], "is_sos_active": True,
+                "eta_seconds_remaining": 0, "distance_remaining_m": 0.0,
+            }
 
     user_res = await db.execute(select(User).where(User.id == trip.user_id))
     user = user_res.scalar_one_or_none()
@@ -254,10 +280,7 @@ async def get_public_tracking_state(token: str, db: AsyncSession = Depends(get_d
     current_lng = last_bc.lng if last_bc else trip.origin_lng
 
     # SOS status
-    sos_res = await db.execute(
-        select(SOSEvent).where(SOSEvent.tracking_token == token, SOSEvent.status == "ACTIVE")
-    )
-    active_sos = sos_res.scalar_one_or_none()
+    active_sos = await _active_sos(db, token)
 
     try:
         planned_geom = json.loads(trip.planned_route_geometry)
@@ -283,7 +306,13 @@ async def get_public_tracking_state(token: str, db: AsyncSession = Depends(get_d
     }
 
 @router.websocket("/ws/track/{token}")
-async def websocket_tracking_endpoint(websocket: WebSocket, token: str):
+async def websocket_tracking_endpoint(websocket: WebSocket, token: str, db: AsyncSession = Depends(get_db)):
+    trip = (await db.execute(select(Trip).where(Trip.tracking_token == token))).scalar_one_or_none()
+    allowed = (trip and _trip_is_shareable(trip)) or await _active_sos(db, token)
+    await db.close()
+    if not allowed or len(ws_manager.active_connections.get(token, [])) >= 20:
+        await websocket.close(code=1008)
+        return
     await ws_manager.connect(token, websocket)
     try:
         while True:
@@ -297,6 +326,8 @@ async def websocket_tracking_endpoint(websocket: WebSocket, token: str):
 @router.get("/track/{token}", response_class=HTMLResponse)
 async def public_web_tracking_page(token: str):
     """Serve responsive, mobile-first public tracking webpage with Leaflet map and live WebSocket."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", token):
+        raise HTTPException(status_code=404, detail="Not found")
     html_content = f"""<!DOCTYPE html>
 <html lang="en">
 <head>

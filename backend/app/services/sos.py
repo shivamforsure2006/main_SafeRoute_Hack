@@ -1,9 +1,12 @@
 import secrets
+import uuid
 from datetime import datetime, timedelta
 from typing import Dict, Any, Optional, List
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.config import settings
+from backend.app.security import verify_pin
 from backend.app.models.sos import SOSEvent, SOSVolunteerDispatch
 from backend.app.models.user import User, Contact
 from backend.app.models.trip import Trip
@@ -32,16 +35,20 @@ class SOSService:
         # Retrieve user
         user_res = await db.execute(select(User).where(User.id == user_id))
         user = user_res.scalar_one_or_none()
-        user_name = user.name if user else "SafeRoute User"
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found")
+        user_name = user.name
 
         # Determine or create tracking token
         tracking_token = None
         if trip_id:
             trip_res = await db.execute(select(Trip).where(Trip.id == trip_id))
             trip = trip_res.scalar_one_or_none()
-            if trip:
+            if trip and trip.user_id == user_id:
                 trip.status = "SOS_ACTIVE"
                 tracking_token = trip.tracking_token
+            else:
+                trip_id = None  # unknown/offline trip id must not block the SOS
         
         if not tracking_token:
             tracking_token = self.generate_tracking_token()
@@ -120,6 +127,7 @@ class SOSService:
             select(User).where(
                 User.is_volunteer == True,
                 User.volunteer_available == True,
+                User.volunteer_verified == True,
                 User.id != user_id
             )
         )
@@ -131,6 +139,7 @@ class SOSService:
                 dist = haversine_distance(lat, lng, v.last_lat, v.last_lng)
                 if dist <= 1000.0: # within 1 km
                     dispatch = SOSVolunteerDispatch(
+                        id=str(uuid.uuid4()),
                         sos_event_id=sos_event.id,
                         volunteer_id=v.id,
                         status="NOTIFIED",
@@ -154,7 +163,14 @@ class SOSService:
                             priority="high",
                             channel_id="emergency_sos"
                         )
-                    else:
+                    elif v.email:
+                        await notification_service.send_email(
+                            db=db,
+                            recipient_email=v.email,
+                            subject="SafeRoute: someone nearby needs help",
+                            body_text=f"SOS triggered {round(dist)}m away. Map: {tracking_url}"
+                        )
+                    elif v.phone:
                         # Log SMS for volunteer in demo
                         await notification_service.send_sms_or_whatsapp(
                             db=db,
@@ -193,7 +209,7 @@ class SOSService:
 
         user_res = await db.execute(select(User).where(User.id == sos_event.user_id))
         user = user_res.scalar_one_or_none()
-        if not user or user.normal_pin != entered_pin:
+        if not user or not verify_pin(entered_pin, user.normal_pin):
             return {"success": False, "message": "Incorrect PIN. Cannot cancel alert."}
 
         sos_event.status = "RESOLVED_SAFE"

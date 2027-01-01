@@ -11,6 +11,7 @@ import {
   Image,
 } from 'react-native';
 import { useRouter } from 'expo-router';
+import { api } from '@/services/api';
 import {
   User,
   Phone,
@@ -34,7 +35,6 @@ import {
 import { lightColors, darkColors, getGlassStyle, themeTokens } from '@/theme/tokens';
 import { useUserStore, useTripStore, MAX_TRUSTED_CONTACTS } from '@/store';
 import { TrustedContact } from '@/services/api';
-import { appStorage } from '@/services/storage';
 import { LiquidBackdrop } from '@/components/ui/LiquidGlass';
 import { showAppAlert, showAppConfirm } from '@/components/ui/AppDialog';
 
@@ -221,21 +221,13 @@ export default function ProfileScreen() {
     if (c.email && c.notify_email !== false) channels.push(`Email (${c.email})`);
     const channelStr = channels.length > 0 ? channels.join(' & ') : `SMS (${c.phone})`;
 
-    await appStorage.saveSentMessage({
-      id: `test-${Date.now()}`,
-      recipient: c.phone,
-      recipient_name: c.name,
-      channel: 'SMS',
-      title: `Verification Test to ${c.name}`,
-      content: `SafeRoute Test: ${user.name || 'SafeRoute User'} tested their emergency alert channel with you. In case of an anomaly in Delhi, you will receive live GPS tracking links here.`,
-      status: 'SENT',
-      created_at: new Date().toISOString(),
-    });
-
+    const ok = user.isAuthenticated && !c.id.startsWith('c-') && (await api.sendTestMessage(c.id));
     showAppAlert(
-      'Test Alert Dispatched',
-      `Verification test dispatched to ${c.name} via ${channelStr}. Recorded in your Sent Alerts log.`,
-      'success'
+      ok ? 'Test Requested' : 'Test Not Sent',
+      ok
+        ? `The server accepted a test SMS to ${c.name} (${channelStr}). Confirm with them that it arrived.`
+        : 'Sign in and check your connection, then try again.',
+      ok ? 'success' : 'danger'
     );
   };
 
@@ -243,7 +235,7 @@ export default function ProfileScreen() {
     trip.triggerCheckIn('Test Anomaly: Unscheduled 2-minute stationary stop detected');
     showAppAlert(
       'Anomaly Alert Triggered',
-      `Safety check-in started with vibration! Enter Safety Code ${user.normalPin} within ${user.checkInTimeout}s to disarm.`,
+      `Safety check-in started with vibration! Enter your Safety Code within ${user.checkInTimeout}s to disarm.`,
       'info'
     );
   };

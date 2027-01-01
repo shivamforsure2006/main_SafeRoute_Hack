@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, Integer, Boolean, Float, DateTime, ForeignKey, Text
+from sqlalchemy import Column, String, Integer, Boolean, Float, DateTime, ForeignKey, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
 from backend.app.db import Base
 
@@ -30,6 +30,7 @@ class IncidentReport(Base):
 
 class ReportConfirmation(Base):
     __tablename__ = "report_confirmations"
+    __table_args__ = (UniqueConstraint("report_id", "user_id", name="uq_report_confirmations_user"),)
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     report_id = Column(String(36), ForeignKey("incident_reports.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -37,3 +38,13 @@ class ReportConfirmation(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     report = relationship("IncidentReport", back_populates="confirmations")
+
+
+class ReportFlag(Base):
+    __tablename__ = "report_flags"
+    __table_args__ = (UniqueConstraint("report_id", "user_id", name="uq_report_flags_user"),)
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    report_id = Column(String(36), ForeignKey("incident_reports.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(String(36), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)

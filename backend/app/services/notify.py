@@ -1,6 +1,8 @@
 import asyncio
 import httpx
 import smtplib
+import ssl
+from html import escape
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from datetime import datetime
@@ -40,7 +42,7 @@ class NotificationService:
         msg_record = MessageLog(
             recipient_phone=recipient_phone,
             channel=channel,
-            title=title,
+            title=title[:100],
             content=message,
             status="MOCKED" if self.mock_mode or not has_sms_provider else "PENDING",
             created_at=datetime.utcnow()
@@ -105,7 +107,7 @@ class NotificationService:
                     msg_record.error_message = str(e)
                     await db.commit()
 
-        print(f"[{channel} to {recipient_phone}] {title}: {message}")
+        print(f"[{channel}] {title}: {msg_record.status}")
         return {"id": msg_record.id, "status": msg_record.status, "recipient": recipient_phone}
 
     async def send_email(
@@ -122,7 +124,7 @@ class NotificationService:
         msg_record = MessageLog(
             recipient_phone=recipient_email,
             channel="EMAIL",
-            title=subject,
+            title=subject[:100],
             content=body_text,
             status="MOCKED" if self.mock_mode or not has_email_provider else "PENDING",
             created_at=datetime.utcnow()
@@ -144,7 +146,7 @@ class NotificationService:
                                 "to": [recipient_email],
                                 "subject": subject,
                                 "text": body_text,
-                                "html": body_html or f"<pre>{body_text}</pre>"
+                                "html": body_html or f"<pre>{escape(body_text)}</pre>"
                             }
                         )
                         if resp.status_code in (200, 201):
@@ -183,8 +185,49 @@ class NotificationService:
                     msg_record.error_message = str(e)
                     await db.commit()
 
-        print(f"[EMAIL to {recipient_email}] {subject}: {body_text[:100]}...")
+        print(f"[EMAIL] status: {msg_record.status}")
         return {"id": msg_record.id, "status": msg_record.status, "recipient": recipient_email}
+
+    async def send_login_code(self, identifier: str, code: str) -> bool:
+        """Deliver a one-time code. Returns False if no provider could send it."""
+        text = f"Your SafeRoute code is {code}. It expires in 10 minutes. Never share it."
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                if "@" in identifier:
+                    if self.resend_key:
+                        r = await client.post(
+                            "https://api.resend.com/emails",
+                            headers={"Authorization": f"Bearer {self.resend_key}"},
+                            json={"from": self.smtp_from, "to": [identifier], "subject": "SafeRoute code", "text": text},
+                        )
+                        return r.status_code in (200, 201)
+                    if self.smtp_user and self.smtp_password:
+                        def send():
+                            msg = MIMEText(text)
+                            msg["Subject"], msg["From"], msg["To"] = "SafeRoute code", self.smtp_from, identifier
+                            with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=10) as server:
+                                server.starttls(context=ssl.create_default_context())
+                                server.login(self.smtp_user, self.smtp_password)
+                                server.send_message(msg)
+                        await asyncio.to_thread(send)
+                        return True
+                elif self.fast2sms_key and identifier.startswith("+91"):
+                    r = await client.post(
+                        "https://www.fast2sms.com/dev/bulkV2",
+                        headers={"authorization": self.fast2sms_key},
+                        data={"route": "q", "message": text, "language": "english", "numbers": identifier[3:]},
+                    )
+                    return r.status_code == 200 and bool(r.json().get("return"))
+                elif self.twilio_sid and self.twilio_token:
+                    r = await client.post(
+                        f"https://api.twilio.com/2010-04-01/Accounts/{self.twilio_sid}/Messages.json",
+                        auth=(self.twilio_sid, self.twilio_token),
+                        data={"From": self.twilio_phone, "To": identifier, "Body": text},
+                    )
+                    return r.status_code in (200, 201)
+        except Exception as e:
+            print(f"Login code delivery failed: {type(e).__name__}")
+        return False
 
     async def send_expo_push(
         self,
@@ -197,7 +240,7 @@ class NotificationService:
     ) -> bool:
         """Send high-priority push notification via Expo Push Notification service."""
         if not push_token or not push_token.startswith("ExponentPushToken"):
-            print(f"[Push to {push_token or 'Device'}] {title}: {body}")
+            print(f"[Push] {title}: no device token")
             return True
 
         payload = {

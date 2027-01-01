@@ -27,7 +27,8 @@ const char* WIFI_PASS = "YOUR_WIFI_PASSWORD";
 // SafeRoute Backend Configuration
 const char* SERVER_URL = "http://192.168.1.100:8000/api/sos/hardware";
 const char* DEVICE_ID = "ESP32-DELHI-SAFE-01";
-const char* API_KEY   = "SafeRouteHardwareSecret2026";
+// Your device key from POST /api/user/device-key (signed in). Keep it private.
+const char* API_KEY   = "PASTE_YOUR_DEVICE_KEY";
 
 // Pin Definitions
 const int BUTTON_PIN = 4;

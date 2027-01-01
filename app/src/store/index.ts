@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import { RouteAlternative, TrustedContact, api } from '@/services/api';
 import { Language } from '@/i18n/strings';
 import { appStorage, StoredUserProfile } from '@/services/storage';
+import { session } from '@/services/session';
+import { showAppAlert } from '@/components/ui/AppDialog';
 import {
   triggerEmergencyVibration,
   stopEmergencyVibration,
@@ -32,8 +34,7 @@ export interface UserState {
 
   // Actions
   updateProfile: (profile: { name?: string; phone?: string; email?: string; avatarUrl?: string }) => void;
-  loginWithGoogle: (data: { name: string; email: string; avatarUrl?: string }) => Promise<void>;
-  loginWithPhone: (phone: string, otp?: string) => Promise<void>;
+  verifyCode: (identifier: string, code: string, name?: string) => Promise<void>;
   logout: () => void;
   setLanguage: (lang: Language) => void;
   toggleDarkMode: () => void;
@@ -107,65 +108,29 @@ export const useUserStore = create<UserState>((set, get) => ({
     ? initialStored.contacts.slice(0, MAX_TRUSTED_CONTACTS)
     : [],
 
-  loginWithGoogle: async ({ name, email, avatarUrl }) => {
-    const res = await api.loginWithGoogle({ email, name, avatar_url: avatarUrl });
-    set((state) => {
-      const nextContacts =
-        Array.isArray(res.contacts) && res.contacts.length > 0
-          ? res.contacts.slice(0, MAX_TRUSTED_CONTACTS)
-          : state.contacts;
-      const next = {
-        id: res.id || state.id || `user-${Date.now()}`,
-        isAuthenticated: true,
-        authProvider: 'google' as const,
-        name: res.name || name,
-        email: res.email || email,
-        avatarUrl: avatarUrl || res.avatar_url,
-        phone: res.phone || state.phone,
-        contacts: nextContacts,
-      };
-      const updated = { ...state, ...next };
-      persistHelper(updated);
-      return next;
-    });
-  },
-
-  loginWithPhone: async (phone: string, otp = '') => {
-    const res = await api.loginWithPhone(phone, otp);
-    set((state) => {
-      const nextContacts =
-        Array.isArray(res.contacts) && res.contacts.length > 0
-          ? res.contacts.slice(0, MAX_TRUSTED_CONTACTS)
-          : state.contacts;
-      const next = {
-        id: res.id || state.id || `user-${Date.now()}`,
-        isAuthenticated: true,
-        authProvider: 'phone' as const,
-        name: res.name || state.name || 'SafeRoute User',
-        phone: res.phone || phone,
-        contacts: nextContacts,
-      };
-      const updated = { ...state, ...next };
-      persistHelper(updated);
-      return next;
-    });
+  verifyCode: async (identifier, code, name) => {
+    const res = await api.verifyCode(identifier, code, name);
+    const next = {
+      id: res.id,
+      isAuthenticated: true,
+      authProvider: (res.email ? 'email' : 'phone') as 'email' | 'phone',
+      name: res.name,
+      email: res.email || '',
+      phone: res.phone || '',
+      avatarUrl: res.avatar_url || undefined,
+      // Only this account's contacts, never ones left over on the device
+      contacts: (res.contacts || []).slice(0, MAX_TRUSTED_CONTACTS),
+    };
+    set(next);
+    persistHelper(get());
   },
 
   logout: () => {
-    set((state) => {
-      const next = {
-        id: '',
-        name: '',
-        phone: '',
-        email: '',
-        avatarUrl: undefined,
-        isAuthenticated: false,
-        authProvider: null,
-      };
-      const updated = { ...state, ...next };
-      persistHelper(updated);
-      return next;
-    });
+    api.logout();
+    appStorage.clearSentMessages();
+    appStorage.clearPastTrips();
+    set({ ...DEFAULT_PROFILE, isDarkMode: get().isDarkMode, language: get().language });
+    persistHelper(get());
   },
 
   updateProfile: ({ name, phone, email, avatarUrl }) => {
@@ -180,6 +145,7 @@ export const useUserStore = create<UserState>((set, get) => ({
       persistHelper(updated);
       return next;
     });
+    if (name && get().isAuthenticated) api.updateSettings({ name });
   },
 
   setLanguage: (language) => {
@@ -205,6 +171,11 @@ export const useUserStore = create<UserState>((set, get) => ({
       persistHelper(updated);
       return { normalPin, duressPin };
     });
+    if (get().isAuthenticated) {
+      api.updateSettings({ normal_pin: normalPin, duress_pin: duressPin }).then((ok) => {
+        if (!ok) showAppAlert('PINs not synced', 'Saved on this device only. Save them again when online.', 'danger');
+      });
+    }
   },
 
   setCheckInTimeout: (checkInTimeout) => {
@@ -235,8 +206,8 @@ export const useUserStore = create<UserState>((set, get) => ({
       return { contacts };
     });
 
-    if (currentState.id && !currentState.id.startsWith('user-')) {
-      api.addContact(currentState.id, contact).then((saved) => {
+    if (currentState.isAuthenticated) {
+      api.addContact(contact).then((saved) => {
         if (saved?.id) {
           set((state) => {
             const contacts = state.contacts.map((c) => (c.id === tempId ? { ...c, id: saved.id } : c));
@@ -277,16 +248,12 @@ export const useUserStore = create<UserState>((set, get) => ({
   },
 
   resetToDefaults: () => {
-    set({
-      ...DEFAULT_PROFILE,
-      isDarkMode: get().isDarkMode,
-      language: get().language,
-    });
-    persistHelper(get());
+    get().logout();
   },
 
   loadStoredProfile: async () => {
     const stored = await appStorage.loadUserProfile();
+    const signedIn = Boolean(await session.get());
     if (stored) {
       set({
         id: stored.id ?? DEFAULT_PROFILE.id,
@@ -294,7 +261,7 @@ export const useUserStore = create<UserState>((set, get) => ({
         phone: stored.phone ?? DEFAULT_PROFILE.phone,
         email: stored.email ?? DEFAULT_PROFILE.email,
         avatarUrl: stored.avatarUrl,
-        isAuthenticated: stored.isAuthenticated ?? false,
+        isAuthenticated: signedIn && (stored.isAuthenticated ?? false),
         authProvider: stored.authProvider ?? null,
         normalPin: stored.normalPin || DEFAULT_PROFILE.normalPin,
         duressPin: stored.duressPin || DEFAULT_PROFILE.duressPin,
@@ -311,6 +278,10 @@ export const useUserStore = create<UserState>((set, get) => ({
   toggleVolunteer: (volunteerAvailable) =>
     set({ isVolunteer: true, volunteerAvailable }),
 }));
+
+session.onExpired(() => {
+  useUserStore.setState({ isAuthenticated: false, authProvider: null });
+});
 
 // Trigger asynchronous rehydration in background
 appStorage.loadUserProfile().then((stored) => {
@@ -547,6 +518,16 @@ export const useTripStore = create<TripState>((set, get) => ({
       battery_level: state.batteryLevel,
     });
 
+    if (res.delivered === false) {
+      showAppAlert(
+        'Alert NOT sent',
+        user.isAuthenticated
+          ? 'The server could not be reached. Call 112 and contact someone directly.'
+          : 'You are not signed in, so no alert went out. Call 112 and contact someone directly.',
+        'danger'
+      );
+    }
+
     set({
       status: 'SOS_ACTIVE',
       activeSosId: res.id,
@@ -557,13 +538,15 @@ export const useTripStore = create<TripState>((set, get) => ({
   cancelSOS: async (pin) => {
     const state = get();
     const { normalPin } = useUserStore.getState();
-    if (pin !== normalPin) return false;
+    // The server's PIN is authoritative; fall back to the local one when offline
+    if (state.activeSosId && state.activeSosId !== 'sos-local-event') {
+      const res = await api.cancelSOS(state.activeSosId, pin);
+      if (res.offline ? pin !== normalPin : !res.success) return false;
+    } else if (pin !== normalPin) {
+      return false;
+    }
 
     stopEmergencyVibration();
-
-    if (state.activeSosId) {
-      await api.cancelSOS(state.activeSosId, pin);
-    }
     set({
       status: state.activeTripId ? 'ACTIVE' : 'IDLE',
       activeSosId: null,

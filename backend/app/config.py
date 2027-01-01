@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import Optional
 
@@ -10,13 +11,15 @@ class Settings(BaseSettings):
     MOCK_SMS: bool = True
     
     # Database
-    USE_LOCAL_DB: bool = True
-    DATABASE_URL: str = "sqlite+aiosqlite:///./saferoute.db"
-    SYNC_DATABASE_URL: str = "sqlite:///./saferoute.db"
+    USE_LOCAL_DB: bool = False
+    DATABASE_URL: str = ""
     
     # Security & Tokens
-    SECRET_KEY: str = "saferoute-delhi-secret-key-2026-hackathon"
-    ADMIN_PASSWORD: str = os.getenv("ADMIN_PASSWORD", "SafeDelhi2026")
+    SECRET_KEY: str = ""
+    ADMIN_PASSWORD: str = ""  # empty disables the admin console
+    SESSION_DAYS: int = 30
+    AUTH_DEV_CODES: bool = False  # local testing only: return login codes in the API response
+    ALLOWED_ORIGINS: str = "http://localhost:8081,http://localhost:8000"
     TRACKING_TOKEN_EXPIRE_HOURS: int = 2
     
     # Delhi Coordinates & Boundaries
@@ -60,6 +63,6 @@ class Settings(BaseSettings):
     # Base URL for public tracking
     PUBLIC_BASE_URL: str = os.getenv("PUBLIC_BASE_URL", "http://localhost:8000")
 
-    model_config = SettingsConfigDict(env_file=".env", extra="allow")
+    model_config = SettingsConfigDict(env_file=Path(__file__).resolve().parents[2] / ".env", extra="allow")
 
 settings = Settings()

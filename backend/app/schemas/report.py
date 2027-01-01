@@ -8,7 +8,7 @@ class IncidentReportCreate(BaseModel):
     lat: float
     lng: float
     address_label: Optional[str] = None
-    description: Optional[str] = ""
+    description: Optional[str] = Field("", max_length=1000)
     is_anonymous: bool = False
     user_id: Optional[str] = None
 

@@ -11,7 +11,7 @@ class BreadcrumbCreate(BaseModel):
     accuracy: float = 5.0
 
 class TripStartRequest(BaseModel):
-    user_id: str
+    user_id: Optional[str] = None  # ignored: taken from the session
     origin_name: str
     origin: LatLng
     destination_name: str

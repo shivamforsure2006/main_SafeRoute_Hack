@@ -18,10 +18,26 @@ SafeRoute is a complete, production-grade emergency navigation system consisting
    - High-performance async REST API with live WebSockets for real-time tracking coordinates.
    - 50-meter resolution safety scoring engine using cached OpenStreetMap Delhi POIs and dynamic time-decayed incident reports.
    - Public live-tracking page (`/track/:token`) rendered with Leaflet and live WebSocket moving dot, 30-minute trail, battery status, and "Call 112" emergency button.
-   - Dispatcher & Operations Admin Console (`/admin?passcode=SafeDelhi2026`).
+   - Dispatcher & Operations Admin Console (`/admin`, password from `ADMIN_PASSWORD`).
    - Hardware SOS endpoint (`POST /api/sos/hardware`) with Arduino/ESP32 firmware.
 3. **Zero-Credentials Demo Mode**:
    - Operates fully out-of-the-box without requiring API keys, paid Google Maps billing, or third-party SMS credentials.
+
+---
+
+## 🗄️ Shared Database Setup (Supabase / Neon)
+
+1. Create a project and run `supabase/migrations/001_initial_schema.sql` in its SQL Editor.
+2. Copy `.env.example` to `.env` in the project root and set `DATABASE_URL`.
+3. `python -m pip install -r backend/requirements.txt`, then `npm run dev:backend`.
+
+For all users to see the same reports, the app must point at one deployed backend (`EXPO_PUBLIC_BACKEND_URL`). For offline development only, set `USE_LOCAL_DB=true`.
+
+### Security
+- Sign-in uses one-time email/SMS codes. Set `SMTP_*`, `RESEND_API_KEY`, `FAST2SMS_API_KEY` or `TWILIO_*`. For local testing only, `AUTH_DEV_CODES=true`.
+- Set `SECRET_KEY` (32+ random characters). Set `ADMIN_PASSWORD` (12+) to enable `/admin`.
+- Volunteers receive SOS locations only after approval: `curl -u admin -X POST "$API/api/admin/volunteers/verify?identifier=name@example.com"`.
+- Deploy behind HTTPS with `ENVIRONMENT=production`. Rate limits are per process, so run one worker or move them to a shared store.
 
 ---
 
@@ -55,7 +71,7 @@ make dev
 python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 - API Docs: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
-- Admin Console: [http://127.0.0.1:8000/admin?passcode=SafeDelhi2026](http://127.0.0.1:8000/admin?passcode=SafeDelhi2026)
+- Admin Console: [http://127.0.0.1:8000/admin](http://127.0.0.1:8000/admin)
 - Health Check: [http://127.0.0.1:8000/health](http://127.0.0.1:8000/health)
 
 **Terminal 2 (Mobile App):**
@@ -279,7 +295,7 @@ The repository includes ready-to-flash Arduino firmware for an ESP32 IoT safety 
 | **1:00 – 1:40** | **Anomaly & Check-in**<br>In the Simulator Bar, tap **Deviate** or **Stop 3 Mins**. | Within 10 seconds, the app triggers a high-priority haptic alert and displays the **"Are you okay?"** check-in modal with a 30-second countdown ring. |
 | **1:40 – 2:10** | **Duress PIN vs Escalation**<br>Enter Duress PIN `9999` (or let the 30s timer expire). | Modal disappears with "Trip Resumed", but silently triggers emergency SOS! The Calm SOS modal activates with *"Help is on the way. Contacts & volunteers alerted."* |
 | **2:10 – 2:40** | **Public Live Tracking View**<br>Open the tracking link in any desktop or phone browser: `http://localhost:8000/track/<token>`. | See the live moving dot on the Delhi map via WebSocket, battery indicator, SOS Active badge, and "Call 112" button. |
-| **2:40 – 3:00** | **Dispatcher Admin View**<br>Open `http://localhost:8000/admin?passcode=SafeDelhi2026`. | View real-time active SOS events, trip statuses, and mock SMS/WhatsApp delivery logs. |
+| **2:40 – 3:00** | **Dispatcher Admin View**<br>Open `http://localhost:8000/admin`. | View real-time active SOS events, trip statuses, and mock SMS/WhatsApp delivery logs. |
 
 ---
 

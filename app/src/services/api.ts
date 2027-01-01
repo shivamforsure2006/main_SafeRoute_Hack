@@ -1,12 +1,18 @@
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 import { searchLocalPlaces, DELHI_NCR_PLACES } from '@/data/delhiPlaces';
+import { authFetch, session } from './session';
 
-async function fetchWithTimeout(url: string, options: RequestInit = {}, timeoutMs = 2500) {
+async function fetchWithTimeout(
+  url: string,
+  options: RequestInit = {},
+  timeoutMs = 2500,
+  doFetch: (u: string, o: RequestInit) => Promise<Response> = fetch
+) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...options, signal: controller.signal });
+    return await doFetch(url, { ...options, signal: controller.signal });
   } finally {
     clearTimeout(timer);
   }
@@ -111,49 +117,63 @@ export const api = {
     }
   },
 
-  async loginWithGoogle(payload: { email: string; name?: string; avatar_url?: string }) {
+  async requestCode(identifier: string): Promise<{ sent: boolean; dev_code?: string }> {
+    const res = await fetch(`${BASE_URL}/api/auth/request-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not send a code');
+    return data;
+  },
+
+  async verifyCode(identifier: string, code: string, name?: string) {
+    const res = await fetch(`${BASE_URL}/api/auth/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier, code, name }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Verification failed');
+    await session.set(data.token);
+    return data.user;
+  },
+
+  async logout() {
     try {
-      const res = await fetch(`${BASE_URL}/api/auth/google`, {
-        method: 'POST',
+      await authFetch(`${BASE_URL}/api/auth/logout`, { method: 'POST' });
+    } catch {}
+    await session.clear();
+  },
+
+  async updateSettings(payload: Record<string, unknown>): Promise<boolean> {
+    try {
+      const res = await authFetch(`${BASE_URL}/api/user/settings`, {
+        method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      if (res.ok) return await res.json();
-    } catch {}
-    return {
-      id: `user-${Date.now()}`,
-      name: payload.name || payload.email.split('@')[0],
-      email: payload.email,
-      phone: '',
-      avatar_url: payload.avatar_url,
-      normal_pin: '1234',
-      duress_pin: '9999',
-      contacts: [],
-    };
+      return res.ok;
+    } catch {
+      return false;
+    }
   },
 
-  async loginWithPhone(phone: string, otp = '') {
+  async sendTestMessage(contactId: string): Promise<boolean> {
     try {
-      const res = await fetch(`${BASE_URL}/api/auth/login`, {
+      const res = await authFetch(`${BASE_URL}/api/contacts/${encodeURIComponent(contactId)}/test-message`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone, otp }),
       });
-      if (res.ok) return await res.json();
-    } catch {}
-    return {
-      id: `user-${Date.now()}`,
-      name: 'SafeRoute User',
-      phone,
-      normal_pin: '1234',
-      duress_pin: '9999',
-      contacts: [],
-    };
+      return res.ok;
+    } catch {
+      return false;
+    }
   },
 
-  async addContact(userId: string, payload: Omit<TrustedContact, 'id'>): Promise<TrustedContact | null> {
+  async addContact(payload: Omit<TrustedContact, 'id'>): Promise<TrustedContact | null> {
     try {
-      const res = await fetch(`${BASE_URL}/api/contacts?user_id=${encodeURIComponent(userId)}`, {
+      const res = await authFetch(`${BASE_URL}/api/contacts`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -165,7 +185,7 @@ export const api = {
 
   async updateContact(contactId: string, payload: Partial<TrustedContact>): Promise<TrustedContact | null> {
     try {
-      const res = await fetch(`${BASE_URL}/api/contacts/${encodeURIComponent(contactId)}`, {
+      const res = await authFetch(`${BASE_URL}/api/contacts/${encodeURIComponent(contactId)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -177,7 +197,7 @@ export const api = {
 
   async deleteContact(contactId: string): Promise<boolean> {
     try {
-      const res = await fetch(`${BASE_URL}/api/contacts/${encodeURIComponent(contactId)}`, {
+      const res = await authFetch(`${BASE_URL}/api/contacts/${encodeURIComponent(contactId)}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -339,7 +359,7 @@ export const api = {
 
   async startTrip(payload: any) {
     try {
-      const res = await fetch(`${BASE_URL}/api/trips/start`, {
+      const res = await authFetch(`${BASE_URL}/api/trips/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -358,7 +378,7 @@ export const api = {
 
   async updateBreadcrumb(tripId: string, lat: number, lng: number, speed = 0, battery = 100) {
     try {
-      await fetch(`${BASE_URL}/api/trips/${tripId}/update`, {
+      await authFetch(`${BASE_URL}/api/trips/${tripId}/update`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ lat, lng, speed, battery })
@@ -368,7 +388,7 @@ export const api = {
 
   async endTrip(tripId: string) {
     try {
-      const res = await fetch(`${BASE_URL}/api/trips/${tripId}/end`, { method: 'POST' });
+      const res = await authFetch(`${BASE_URL}/api/trips/${tripId}/end`, { method: 'POST' });
       return await res.json();
     } catch {
       return { success: true };
@@ -377,7 +397,7 @@ export const api = {
 
   async deleteTrip(tripId: string): Promise<boolean> {
     try {
-      const res = await fetch(`${BASE_URL}/api/trips/${encodeURIComponent(tripId)}`, {
+      const res = await authFetch(`${BASE_URL}/api/trips/${encodeURIComponent(tripId)}`, {
         method: 'DELETE',
       });
       return res.ok;
@@ -395,7 +415,7 @@ export const api = {
     battery_level?: number;
   }) {
     try {
-      const res = await fetch(`${BASE_URL}/api/sos/trigger`, {
+      const res = await authFetch(`${BASE_URL}/api/sos/trigger`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -404,25 +424,28 @@ export const api = {
     } catch (e) {
       console.warn('SOS trigger backend error', e);
     }
+    // Never pretend an alert went out
     return {
       id: 'sos-local-event',
       status: 'ACTIVE',
-      tracking_url: `${BASE_URL}/track/demo-sos-token`,
-      contacts_notified_count: 3,
-      volunteers_notified_count: 5
+      delivered: false,
+      tracking_url: '',
+      contacts_notified_count: 0,
+      volunteers_notified_count: 0
     };
   },
 
   async cancelSOS(sosId: string, pin: string) {
     try {
-      const res = await fetch(`${BASE_URL}/api/sos/cancel/${sosId}`, {
+      const res = await authFetch(`${BASE_URL}/api/sos/cancel/${sosId}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pin })
       });
-      return await res.json();
+      const data = await res.json();
+      return { success: res.ok && data.success === true, offline: false };
     } catch {
-      return { success: true, message: 'Resolved offline' };
+      return { success: true, offline: true, message: 'Resolved offline' };
     }
   },
 
@@ -459,7 +482,8 @@ export const api = {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
           },
-          4000
+          4000,
+          authFetch
         );
         if (res.ok) {
           return await res.json();
@@ -469,13 +493,14 @@ export const api = {
     return null;
   },
 
-  async confirmReport(reportId: string, userId = 'anonymous'): Promise<{ confirmations_count?: number } | null> {
+  async confirmReport(reportId: string): Promise<{ confirmations_count?: number } | null> {
     if (!isLocalhostBackend()) {
       try {
         const res = await fetchWithTimeout(
-          `${BASE_URL}/api/reports/${encodeURIComponent(reportId)}/confirm?user_id=${encodeURIComponent(userId)}`,
+          `${BASE_URL}/api/reports/${encodeURIComponent(reportId)}/confirm`,
           { method: 'POST' },
-          3000
+          3000,
+          authFetch
         );
         if (res.ok) return await res.json();
       } catch {}
@@ -489,7 +514,8 @@ export const api = {
         const res = await fetchWithTimeout(
           `${BASE_URL}/api/reports/${encodeURIComponent(reportId)}/flag`,
           { method: 'POST' },
-          3000
+          3000,
+          authFetch
         );
         if (res.ok) return await res.json();
       } catch {}
@@ -543,28 +569,12 @@ export const api = {
   },
 
   async fetchSentMessages() {
-    let localLogs: any[] = [];
     try {
       const { appStorage } = require('./storage');
-      localLogs = await appStorage.loadSentMessages();
-    } catch {}
-
-    try {
-      const res = await fetch(`${BASE_URL}/api/admin/overview?key=SafeDelhi2026`);
-      if (res.ok) {
-        const data = await res.json();
-        const remoteLogs = data.message_logs || [];
-        const merged = [...localLogs, ...remoteLogs];
-        const seen = new Set();
-        return merged.filter((item) => {
-          const key = item.id || `${item.recipient}-${item.created_at}`;
-          if (seen.has(key)) return false;
-          seen.add(key);
-          return true;
-        });
-      }
-    } catch {}
-    return localLogs;
+      return await appStorage.loadSentMessages();
+    } catch {
+      return [];
+    }
   }
 };
 

@@ -2,6 +2,7 @@ import pytest
 from httpx import AsyncClient, ASGITransport
 from backend.app.main import app
 from backend.app.db import init_db
+from backend.tests.helpers import sign_in
 
 @pytest.fixture(autouse=True)
 async def setup_db():
@@ -71,18 +72,16 @@ async def test_contacts_limit_update_and_delete_no_fake_seeds():
     transport = ASGITransport(app=app)
     unique_email = f"verify-{uuid.uuid4().hex[:8]}@example.com"
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        # 1. Register user via email auth -> should have ZERO fake pre-seeded contacts
-        login_res = await ac.post("/api/auth/google", json={"email": unique_email, "name": "Test User"})
-        assert login_res.status_code == 200
-        user = login_res.json()
+        # 1. Register -> should have ZERO fake pre-seeded contacts
+        headers, user = await sign_in(ac, unique_email)
+        ac.headers.update(headers)
         assert user["contacts"] == []
-        user_id = user["id"]
 
         # 2. Add 5 contacts (allowed)
         created_ids = []
         for i in range(5):
             c_res = await ac.post(
-                f"/api/contacts?user_id={user_id}",
+                "/api/contacts",
                 json={
                     "name": f"Contact {i+1}",
                     "phone": f"+91980000000{i}",
@@ -97,7 +96,7 @@ async def test_contacts_limit_update_and_delete_no_fake_seeds():
 
         # 3. 6th contact MUST be rejected (max 5)
         sixth_res = await ac.post(
-            f"/api/contacts?user_id={user_id}",
+            "/api/contacts",
             json={"name": "Contact 6", "phone": "+919800000006", "relationship": "Friend"}
         )
         assert sixth_res.status_code == 400
@@ -118,7 +117,7 @@ async def test_contacts_limit_update_and_delete_no_fake_seeds():
         assert del_res.json()["success"] is True
 
         # Clean up test user
-        await ac.delete(f"/api/user/{user_id}/data")
+        await ac.delete("/api/user/me")
 
 @pytest.mark.anyio
 async def test_delete_individual_trip():
@@ -126,8 +125,8 @@ async def test_delete_individual_trip():
     transport = ASGITransport(app=app)
     unique_phone = f"+9199{uuid.uuid4().int % 100000000:08d}"
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        login_res = await ac.post("/api/auth/login", json={"phone": unique_phone})
-        user = login_res.json()
+        headers, user = await sign_in(ac, unique_phone)
+        ac.headers.update(headers)
         assert user["contacts"] == []
         user_id = user["id"]
 
@@ -159,12 +158,13 @@ async def test_delete_individual_trip():
         del_again = await ac.delete(f"/api/trips/{trip_id}")
         assert del_again.status_code == 404
 
-        await ac.delete(f"/api/user/{user_id}/data")
+        await ac.delete("/api/user/me")
 
 @pytest.mark.anyio
 async def test_community_route_warning_check():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        ac.headers.update((await sign_in(ac))[0])
         rep_res = await ac.post(
             "/api/reports",
             json={
@@ -198,6 +198,7 @@ async def test_community_route_warning_check():
         assert any(w["id"] == rep_id for w in data["warnings"])
 
         # Confirm report persists
-        conf_res = await ac.post(f"/api/reports/{rep_id}/confirm?user_id=test-u")
+        ac.headers.update((await sign_in(ac))[0])
+        conf_res = await ac.post(f"/api/reports/{rep_id}/confirm")
         assert conf_res.status_code == 200
         assert conf_res.json()["confirmations_count"] >= 2

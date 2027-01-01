@@ -7,7 +7,7 @@ class MessageLog(Base):
     __tablename__ = "message_logs"
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    recipient_phone = Column(String(30), nullable=False, index=True)
+    recipient_phone = Column(String(150), nullable=False, index=True)
     channel = Column(String(20), default="SMS") # SMS, WHATSAPP, PUSH
     title = Column(String(100), default="Alert")
     content = Column(Text, nullable=False)

@@ -9,14 +9,13 @@ from backend.app.models.trip import Trip
 from backend.app.models.sos import SOSEvent
 from backend.app.models.report import IncidentReport
 from backend.app.models.message import MessageLog
+from backend.app.models.user import User
+from backend.app.security import require_admin
 
 router = APIRouter(tags=["Admin"])
 
-@router.get("/api/admin/overview")
-async def get_admin_overview(key: str = Query(None), db: AsyncSession = Depends(get_db)):
-    if key != settings.ADMIN_PASSWORD:
-        raise HTTPException(status_code=401, detail="Invalid admin credentials")
-
+@router.get("/api/admin/overview", dependencies=[Depends(require_admin)])
+async def get_admin_overview(db: AsyncSession = Depends(get_db)):
     active_trips_res = await db.execute(select(Trip).where(Trip.status == "ACTIVE"))
     active_trips = active_trips_res.scalars().all()
 
@@ -80,38 +79,21 @@ async def get_admin_overview(key: str = Query(None), db: AsyncSession = Depends(
         ]
     }
 
-@router.get("/admin", response_class=HTMLResponse)
-async def admin_dashboard_page(passcode: Optional[str] = Query(None)):
-    """Clean, high-trust administrative console for Delhi SafeRoute dispatchers."""
-    # Check passcode
-    is_authenticated = (passcode == settings.ADMIN_PASSWORD)
-    
-    if not is_authenticated:
-        return HTMLResponse(content=f"""<!DOCTYPE html>
-<html>
-<head>
-  <title>SafeRoute Admin Login</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <style>
-    body {{ font-family: -apple-system, sans-serif; background: #1b1f3b; color: white; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }}
-    .card {{ background: #262a4a; padding: 32px; border-radius: 12px; width: 340px; box-shadow: 0 8px 24px rgba(0,0,0,0.3); text-align: center; }}
-    input {{ width: 100%; padding: 12px; margin: 16px 0; border-radius: 6px; border: 1px solid #4a4e70; background: #1b1f3b; color: white; box-sizing: border-box; }}
-    button {{ width: 100%; padding: 12px; background: #3b4cca; color: white; border: none; border-radius: 6px; font-weight: 600; cursor: pointer; }}
-  </style>
-</head>
-<body>
-  <div class="card">
-    <h2>SafeRoute Admin</h2>
-    <p style="color:#a5a7b8; font-size:14px; margin-top:8px;">Enter administrator security key</p>
-    <form method="GET" action="/admin">
-      <input type="password" name="passcode" placeholder="Password (default: SafeDelhi2026)" required autofocus />
-      <button type="submit">Access Dashboard</button>
-    </form>
-  </div>
-</body>
-</html>
-""")
+@router.post("/api/admin/volunteers/verify", dependencies=[Depends(require_admin)])
+async def verify_volunteer(identifier: str, verified: bool = True, db: AsyncSession = Depends(get_db)):
+    """Approve (or revoke) a volunteer by their verified phone or email."""
+    column = User.email if "@" in identifier else User.phone
+    user = (await db.execute(select(User).where(column == identifier.strip().lower()))).scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    user.volunteer_verified = verified
+    await db.commit()
+    return {"success": True, "volunteer_verified": verified}
 
+
+@router.get("/admin", response_class=HTMLResponse, dependencies=[Depends(require_admin)])
+async def admin_dashboard_page():
+    """Clean, high-trust administrative console for Delhi SafeRoute dispatchers."""
     return HTMLResponse(content=f"""<!DOCTYPE html>
 <html>
 <head>
@@ -209,10 +191,10 @@ async def admin_dashboard_page(passcode: Optional[str] = Query(None)):
   </div>
 
   <script>
-    const passcode = "{passcode}";
+    const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${{c.charCodeAt(0)}};`);
     async function loadData() {{
       try {{
-        const res = await fetch(`/api/admin/overview?key=${{passcode}}`);
+        const res = await fetch('/api/admin/overview');
         if (!res.ok) return;
         const data = await res.json();
         
@@ -227,12 +209,12 @@ async def admin_dashboard_page(passcode: Optional[str] = Query(None)):
         }} else {{
           sosBody.innerHTML = data.active_sos.map(s => `
             <tr style="background:#fff5f5;">
-              <td><code>${{s.id.substring(0,8)}}</code></td>
-              <td><span class="badge badge-sos">${{s.trigger_type}}</span></td>
+              <td><code>${{esc(s.id.substring(0,8))}}</code></td>
+              <td><span class="badge badge-sos">${{esc(s.trigger_type)}}</span></td>
               <td>${{s.lat.toFixed(4)}}, ${{s.lng.toFixed(4)}}</td>
               <td>${{s.battery}}%</td>
               <td>${{new Date(s.created_at).toLocaleTimeString()}}</td>
-              <td><a href="${{s.tracking_url}}" target="_blank" class="btn" style="background:#d9453d;">View Live Map</a></td>
+              <td><a href="${{esc(s.tracking_url)}}" target="_blank" class="btn" style="background:#d9453d;">View Live Map</a></td>
             </tr>
           `).join('');
         }}
@@ -244,9 +226,9 @@ async def admin_dashboard_page(passcode: Optional[str] = Query(None)):
         }} else {{
           tripBody.innerHTML = data.active_trips.map(t => `
             <tr>
-              <td><strong>${{t.destination}}</strong></td>
-              <td>${{t.safety_score}}/100</td>
-              <td><a href="/track/${{t.tracking_token}}" target="_blank" class="btn">Track</a></td>
+              <td><strong>${{esc(t.destination)}}</strong></td>
+              <td>${{esc(t.safety_score)}}/100</td>
+              <td><a href="/track/${{esc(t.tracking_token)}}" target="_blank" class="btn">Track</a></td>
             </tr>
           `).join('');
         }}
@@ -255,9 +237,9 @@ async def admin_dashboard_page(passcode: Optional[str] = Query(None)):
         const msgBody = document.getElementById('messagesTableBody');
         msgBody.innerHTML = data.message_logs.slice(0, 8).map(m => `
           <tr>
-            <td>${{m.recipient}}</td>
-            <td><span class="badge badge-trip">${{m.channel}}</span></td>
-            <td><strong>${{m.status}}</strong></td>
+            <td>${{esc(m.recipient)}}</td>
+            <td><span class="badge badge-trip">${{esc(m.channel)}}</span></td>
+            <td><strong>${{esc(m.status)}}</strong></td>
             <td>${{new Date(m.created_at).toLocaleTimeString()}}</td>
           </tr>
         `).join('');

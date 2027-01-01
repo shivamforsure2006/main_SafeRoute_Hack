@@ -8,14 +8,14 @@ class User(Base):
     __tablename__ = "users"
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    phone = Column(String(20), unique=True, index=True, nullable=False)
+    phone = Column(String(20), unique=True, index=True, nullable=True)
     name = Column(String(100), default="User")
-    email = Column(String(100), nullable=True, index=True)
+    email = Column(String(150), nullable=True, unique=True, index=True)
     avatar_url = Column(String(300), nullable=True)
     
     # Security PINs
-    normal_pin = Column(String(10), default="1234")
-    duress_pin = Column(String(10), default="9999")
+    normal_pin = Column(String(200))  # PBKDF2 hash
+    duress_pin = Column(String(200))  # PBKDF2 hash
     
     # Safety Preferences
     check_in_timeout = Column(Integer, default=30) # seconds: 15, 30, 60
@@ -29,6 +29,8 @@ class User(Base):
     # Volunteer Network
     is_volunteer = Column(Boolean, default=False)
     volunteer_available = Column(Boolean, default=False)
+    volunteer_verified = Column(Boolean, default=False)  # set by an admin only
+    device_key_hash = Column(String(64), nullable=True, index=True)
     last_lat = Column(Float, nullable=True)
     last_lng = Column(Float, nullable=True)
     

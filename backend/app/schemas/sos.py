@@ -3,7 +3,7 @@ from typing import Optional, List
 from datetime import datetime
 
 class SOSTriggerRequest(BaseModel):
-    user_id: str
+    user_id: Optional[str] = None  # ignored: taken from the session
     trip_id: Optional[str] = None
     trigger_type: str # BUTTON_HOLD, SHAKE, VOICE, CHECK_IN_TIMEOUT, DURESS_PIN, HARDWARE
     lat: float

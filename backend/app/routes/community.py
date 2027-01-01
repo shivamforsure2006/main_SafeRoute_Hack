@@ -6,7 +6,8 @@ from sqlalchemy import select, update
 from typing import List, Optional, Dict, Any
 from datetime import datetime
 from backend.app.db import get_db
-from backend.app.models.report import IncidentReport, ReportConfirmation
+from backend.app.models.report import IncidentReport, ReportConfirmation, ReportFlag
+from backend.app.security import current_user, rate_limit
 from backend.app.models.user import User
 from backend.app.schemas.report import IncidentReportCreate, IncidentReportResponse, HeatmapPoint
 from backend.app.services.osm import haversine_distance
@@ -46,18 +47,21 @@ def _point_to_segment_distance_m(plat: float, plng: float, alat: float, alng: fl
     return math.hypot(px - proj_x, py - proj_y)
 
 @router.post("/reports", response_model=IncidentReportResponse)
-async def submit_hazard_report(payload: IncidentReportCreate, db: AsyncSession = Depends(get_db)):
+async def submit_hazard_report(
+    payload: IncidentReportCreate, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)
+):
     """
     Submit an unsafe spot report (poor lighting, harassment, isolated area, etc.).
     Immediately updates subsequent safety scoring computations.
     """
+    rate_limit(f"report:{user.id}", 10, 3600)
     report = IncidentReport(
-        user_id=payload.user_id,
+        user_id=user.id,
         category=payload.category,
         severity=payload.severity,
         lat=payload.lat,
         lng=payload.lng,
-        address_label=payload.address_label or "Delhi NCR",
+        address_label=(payload.address_label or "Delhi NCR")[:200],
         description=payload.description or "",
         is_anonymous=payload.is_anonymous,
         confirmations_count=1,
@@ -79,38 +83,47 @@ async def list_hazard_reports(category: Optional[str] = None, db: AsyncSession =
     res = await db.execute(stmt)
     return res.scalars().all()
 
-@router.post("/reports/{report_id}/confirm")
-async def confirm_hazard_report(report_id: str, user_id: str = "demo-user", db: AsyncSession = Depends(get_db)):
-    """'I have seen this too' community confirmation."""
-    res = await db.execute(select(IncidentReport).where(IncidentReport.id == report_id))
-    report = res.scalar_one_or_none()
-    if not report:
+async def _visible_report(db: AsyncSession, report_id: str) -> IncidentReport:
+    report = await db.get(IncidentReport, report_id, with_for_update=True)
+    if not report or report.is_hidden:
         raise HTTPException(status_code=404, detail="Report not found")
+    return report
 
-    report.confirmations_count += 1
-    conf = ReportConfirmation(report_id=report_id, user_id=user_id)
-    db.add(conf)
-    await db.commit()
+
+async def _already(db: AsyncSession, model, report_id: str, user_id: str) -> bool:
+    found = await db.execute(select(model.id).where(model.report_id == report_id, model.user_id == user_id))
+    return found.first() is not None
+
+
+@router.post("/reports/{report_id}/confirm")
+async def confirm_hazard_report(
+    report_id: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)
+):
+    """'I have seen this too' community confirmation. Counted once per user."""
+    report = await _visible_report(db, report_id)
+    if report.user_id != user.id and not await _already(db, ReportConfirmation, report_id, user.id):
+        report.confirmations_count += 1
+        db.add(ReportConfirmation(report_id=report_id, user_id=user.id))
+        await db.commit()
     return {"success": True, "confirmations_count": report.confirmations_count}
 
+
 @router.post("/reports/{report_id}/flag")
-async def flag_hazard_report(report_id: str, db: AsyncSession = Depends(get_db)):
-    """Flag inappropriate report. Automatically hides report once 3 flags are reached."""
-    res = await db.execute(select(IncidentReport).where(IncidentReport.id == report_id))
-    report = res.scalar_one_or_none()
-    if not report:
-        raise HTTPException(status_code=404, detail="Report not found")
-
-    report.flags_count += 1
-    if report.flags_count >= 3:
-        report.is_hidden = True
-
-    await db.commit()
+async def flag_hazard_report(
+    report_id: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)
+):
+    """Flag a report. Three different users hide it."""
+    report = await _visible_report(db, report_id)
+    if not await _already(db, ReportFlag, report_id, user.id):
+        report.flags_count += 1
+        report.is_hidden = report.flags_count >= 3
+        db.add(ReportFlag(report_id=report_id, user_id=user.id))
+        await db.commit()
     return {
         "success": True,
         "flags_count": report.flags_count,
         "is_hidden": report.is_hidden,
-        "message": "Report hidden pending moderator review" if report.is_hidden else "Report flagged"
+        "message": "Report hidden pending moderator review" if report.is_hidden else "Report flagged",
     }
 
 @router.get("/reports/check-route")
@@ -204,27 +217,22 @@ async def get_safety_heatmap(db: AsyncSession = Depends(get_db)):
 
 @router.post("/volunteers/toggle")
 async def toggle_volunteer_status(
-    user_id: str,
     available: bool,
-    lat: Optional[float] = None,
-    lng: Optional[float] = None,
+    lat: Optional[float] = Query(None, ge=-90, le=90),
+    lng: Optional[float] = Query(None, ge=-180, le=180),
+    user: User = Depends(current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    """Opt-in or toggle volunteer availability mode with coarse location."""
-    res = await db.execute(select(User).where(User.id == user_id))
-    user = res.scalar_one_or_none()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-
+    """Opt in as a volunteer. SOS alerts are only sent once an admin has verified the account."""
     user.is_volunteer = True
     user.volunteer_available = available
-    if lat and lng:
-        user.last_lat = lat
-        user.last_lng = lng
+    if lat is not None and lng is not None:
+        user.last_lat, user.last_lng = lat, lng
 
     await db.commit()
     return {
         "success": True,
         "is_volunteer": user.is_volunteer,
-        "volunteer_available": user.volunteer_available
+        "volunteer_available": user.volunteer_available,
+        "volunteer_verified": bool(user.volunteer_verified),
     }
